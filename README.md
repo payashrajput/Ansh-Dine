@@ -89,3 +89,21 @@ A production-ready Supabase schema and migration is intentionally a separate set
 - `PATCH /api/admin/calls/:id` (Bearer token)
 - `PUT /api/admin/restaurant` (Bearer token)
 - `GET /api/admin/qr/:table` (Bearer token)
+
+## WhatsApp order confirmations
+
+Customer checkout asks for a WhatsApp number and explicit consent. To send confirmations automatically, configure these server-side variables in Render:
+
+- `WHATSAPP_PHONE_NUMBER_ID`: your WhatsApp Business phone-number ID from Meta.
+- `WHATSAPP_ACCESS_TOKEN`: a server-side token with WhatsApp messaging permission. Never put this in a `VITE_*` variable or frontend code.
+- `WHATSAPP_TEMPLATE_NAME`: an approved Utility template name (default `ansh_order_confirmation`).
+- `WHATSAPP_TEMPLATE_LANGUAGE`: template language (default `en_US`).
+- `WHATSAPP_GRAPH_API_VERSION`: Graph API version (default `v27.0`).
+
+Create and get approval for a Utility template named `ansh_order_confirmation` with this body and four positional variables:
+
+`Hi {{1}}, we received your order {{2}}. Items: {{3}}. Total: {{4}}. Thank you for ordering with Ansh Dine.`
+
+The backend sends the order through Meta's WhatsApp Cloud API using that approved template. If credentials or the approved template are missing, the order is still accepted and visible to the restaurant, but no WhatsApp message is sent.
+
+In the admin dashboard, click **Enable sound alerts** once after opening the dashboard. Browsers require a user gesture before playing audio. New orders and waiter calls then use different tones. Admin data refreshes automatically every 8 seconds while an admin page is open.
