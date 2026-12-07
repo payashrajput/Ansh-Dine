@@ -33,7 +33,8 @@ const seed = {
   ],
   tables: Array.from({ length: 8 }, (_, i) => ({ id: `t${i+1}`, number: i+1, label: `Table ${i+1}` })),
   orders: [],
-  calls: []
+  calls: [],
+  reels: []
 };
 
 function load() {
@@ -52,6 +53,8 @@ function auth(req, res, next) {
 const safeOrder = o => ({ ...o, items: o.items.map(i => ({ ...i })) });
 
 app.get("/api/health", (_, res) => res.json({ ok: true, app: "Ansh Dine API" }));
+app.get("/api/reels", (_, res) => res.json({ reels: db.reels || [] }));
+app.get("/api/orders/:id", (req, res) => { const order = db.orders.find(o => o.id === req.params.id); if (!order) return res.status(404).json({ error: "Order not found." }); res.json({ order: safeOrder(order) }); });
 app.get("/api/menu", (req, res) => {
   const table = Number(req.query.table || 0);
   res.json({ restaurant: db.restaurant, categories: db.categories, menu: db.menu.filter(x => x.available), table });
@@ -81,7 +84,7 @@ app.post("/api/admin/login", async (req, res) => {
   const token = jwt.sign({ email, role: "admin" }, SECRET, { expiresIn: "12h" });
   res.json({ token, email });
 });
-app.get("/api/admin/overview", auth, (_, res) => res.json({ restaurant: db.restaurant, menu: db.menu, orders: db.orders, calls: db.calls, tables: db.tables, categories: db.categories }));
+app.get("/api/admin/overview", auth, (_, res) => res.json({ restaurant: db.restaurant, menu: db.menu, orders: db.orders, calls: db.calls, tables: db.tables, categories: db.categories, reels: db.reels || [] }));
 app.post("/api/admin/menu", auth, (req, res) => {
   const p = req.body || {};
   if (!p.name || !p.category || !Number.isFinite(Number(p.price))) return res.status(400).json({ error: "Name, category and valid price are required." });
@@ -96,6 +99,8 @@ app.put("/api/admin/menu/:id", auth, (req, res) => {
 app.delete("/api/admin/menu/:id", auth, (req, res) => {
   db.menu = db.menu.filter(x => x.id !== req.params.id); save(); res.json({ ok: true });
 });
+app.post("/api/admin/reels", auth, (req, res) => { const { title, caption, videoUrl } = req.body || {}; if (!title || !/^https:\/\//i.test(String(videoUrl || ""))) return res.status(400).json({ error: "A title and secure HTTPS video URL are required." }); const reel = { id: uuid(), title: String(title).slice(0, 90), caption: String(caption || "").slice(0, 240), videoUrl: String(videoUrl), createdAt: new Date().toISOString() }; db.reels = db.reels || []; db.reels.unshift(reel); save(); res.status(201).json({ reel }); });
+app.delete("/api/admin/reels/:id", auth, (req, res) => { db.reels = (db.reels || []).filter(r => r.id !== req.params.id); save(); res.json({ ok: true }); });
 app.patch("/api/admin/orders/:id", auth, (req, res) => {
   const order = db.orders.find(x => x.id === req.params.id);
   if (!order) return res.status(404).json({ error: "Order not found." });
