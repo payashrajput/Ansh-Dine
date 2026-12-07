@@ -52,36 +52,6 @@ function auth(req, res, next) {
 }
 const safeOrder = o => ({ ...o, items: o.items.map(i => ({ ...i })) });
 
-async function sendWhatsAppOrderConfirmation(order) {
-  const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-  const accessToken = process.env.WHATSAPP_ACCESS_TOKEN;
-  const templateName = process.env.WHATSAPP_TEMPLATE_NAME;
-  if (!phoneId || !accessToken || !templateName || !order.customerPhone || !order.whatsappOptIn) return { sent: false, reason: "not_configured" };
-  const apiVersion = process.env.WHATSAPP_GRAPH_API_VERSION || "v27.0";
-  const itemSummary = order.items.map(item => item.name + " x" + item.qty).join(", ").slice(0, 900);
-  try {
-    const response = await fetch("https://graph.facebook.com/" + apiVersion + "/" + phoneId + "/messages", {
-      method: "POST",
-      headers: { Authorization: "Bearer " + accessToken, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        messaging_product: "whatsapp", recipient_type: "individual", to: order.customerPhone.replace(/\D/g, ""), type: "template",
-        template: {
-          name: templateName, language: { code: process.env.WHATSAPP_TEMPLATE_LANGUAGE || "en_US" },
-          components: [{ type: "body", parameters: [
-            { type: "text", text: order.customerName },
-            { type: "text", text: order.id },
-            { type: "text", text: itemSummary || "Your selected items" },
-            { type: "text", text: "INR " + order.total }
-          ] }]
-        }
-      })
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) { console.warn("WhatsApp order notification failed:", result.error?.message || response.status); return { sent: false, reason: "provider_error" }; }
-    return { sent: true };
-  } catch (error) { console.warn("WhatsApp order notification failed:", error.message); return { sent: false, reason: "provider_error" }; }
-}
-
 app.get("/api/health", (_, res) => res.json({ ok: true, app: "Ansh Dine API" }));
 app.get("/api/reels", (_, res) => res.json({ reels: db.reels || [] }));
 app.get("/api/orders/:id", (req, res) => { const order = db.orders.find(o => o.id === req.params.id); if (!order) return res.status(404).json({ error: "Order not found." }); res.json({ order: safeOrder(order) }); });
@@ -90,22 +60,17 @@ app.get("/api/menu", (req, res) => {
   res.json({ restaurant: db.restaurant, categories: db.categories, menu: db.menu.filter(x => x.available), table });
 });
 app.post("/api/orders", (req, res) => {
-  const { items, table, customerName, customerPhone, whatsappOptIn, note } = req.body || {};
+  const { items, table, customerName, note } = req.body || {};
   if (!Array.isArray(items) || !items.length) return res.status(400).json({ error: "Your cart is empty." });
-  const phoneDigits = String(customerPhone || "").replace(/\D/g, "");
-  const normalizedPhone = phoneDigits.length === 10 ? "91" + phoneDigits : phoneDigits;
-  if (normalizedPhone.length < 10 || normalizedPhone.length > 15) return res.status(400).json({ error: "Enter a valid WhatsApp number with country code." });
-  if (!whatsappOptIn) return res.status(400).json({ error: "Please agree to receive the WhatsApp order confirmation." });
   const clean = items.map(i => {
     const item = db.menu.find(m => m.id === i.id && m.available);
     if (!item) throw new Error("One of the selected dishes is unavailable.");
     const qty = Math.max(1, Math.min(20, Number(i.qty) || 1));
     return { id: item.id, name: item.name, price: item.price, qty, veg: item.veg };
   });
-  const order = { id: `OD${Date.now().toString().slice(-7)}`, items: clean, table: Number(table) || 0, customerName: String(customerName || "Guest").slice(0, 60), customerPhone: "+" + normalizedPhone, whatsappOptIn: true, note: String(note || "").slice(0, 300), total: clean.reduce((s, i) => s + i.price * i.qty, 0), status: "Received", createdAt: new Date().toISOString() };
+  const order = { id: `OD${Date.now().toString().slice(-7)}`, items: clean, table: Number(table) || 0, customerName: String(customerName || "Guest").slice(0, 60), note: String(note || "").slice(0, 300), total: clean.reduce((s, i) => s + i.price * i.qty, 0), status: "Received", createdAt: new Date().toISOString() };
   db.orders.unshift(order); save();
-  const whatsapp = await sendWhatsAppOrderConfirmation(order);
-  res.status(201).json({ order: safeOrder(order), whatsapp });
+  res.status(201).json({ order: safeOrder(order) });
 });
 app.post("/api/calls", (req, res) => {
   const call = { id: uuid(), table: Number(req.body?.table) || 0, kind: String(req.body?.kind || "Waiter").slice(0, 30), status: "Pending", createdAt: new Date().toISOString() };
