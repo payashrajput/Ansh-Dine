@@ -19,7 +19,7 @@ function App() {
   const [restaurantForm, setRestaurantForm] = useState({});
   const [reels, setReels] = useState([]), [customerOrders, setCustomerOrders] = useState([]), [reelForm, setReelForm] = useState({ title: "", caption: "", videoUrl: "" }), [reelFile, setReelFile] = useState(null), [uploading, setUploading] = useState(false);
   const [mobileNav, setMobileNav] = useState(false), [alertsEnabled, setAlertsEnabled] = useState(false);
-  const notificationSnapshot = useRef(null);
+  const notificationSnapshot = useRef(null), audioContextRef = useRef(null);
   const notify = msg => { setToast(msg); setTimeout(() => setToast(""), 2800); };
   const loadMenu = async () => { try { setData(await request(`/api/menu?table=${table}`)); } catch (e) { notify(e.message); } };
   const loadReels = async () => { try { const r = await request("/api/reels"); setReels(r.reels || []); } catch (e) { /* reels are optional */ } };
@@ -29,19 +29,24 @@ function App() {
     try {
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
       if (!AudioContextClass) return;
-      const ctx = new AudioContextClass();
-      const notes = kind === "order" ? [660, 880] : [880, 660, 880];
-      notes.forEach((frequency, index) => {
-        const start = ctx.currentTime + index * 0.17;
-        const oscillator = ctx.createOscillator(), gain = ctx.createGain();
-        oscillator.type = "sine"; oscillator.frequency.value = frequency;
-        gain.gain.setValueAtTime(0.0001, start);
-        gain.gain.exponentialRampToValueAtTime(0.12, start + 0.025);
-        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.14);
-        oscillator.connect(gain); gain.connect(ctx.destination);
-        oscillator.start(start); oscillator.stop(start + 0.15);
-      });
-      window.setTimeout(() => ctx.close(), 900);
+      // Keep one AudioContext alive. Creating and closing a new context for every
+      // poll can leave later background notifications blocked by autoplay rules.
+      const ctx = audioContextRef.current || (audioContextRef.current = new AudioContextClass());
+      const play = () => {
+        const notes = kind === "order" ? [660, 880] : [880, 660, 880];
+        notes.forEach((frequency, index) => {
+          const start = ctx.currentTime + index * 0.17;
+          const oscillator = ctx.createOscillator(), gain = ctx.createGain();
+          oscillator.type = "sine"; oscillator.frequency.value = frequency;
+          gain.gain.setValueAtTime(0.0001, start);
+          gain.gain.exponentialRampToValueAtTime(0.12, start + 0.025);
+          gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.14);
+          oscillator.connect(gain); gain.connect(ctx.destination);
+          oscillator.start(start); oscillator.stop(start + 0.15);
+        });
+      };
+      if (ctx.state === "suspended") ctx.resume().then(play).catch(() => {});
+      else if (ctx.state === "running") play();
     } catch { /* sound is optional */ }
   };
   const loadAdmin = async () => {
