@@ -5,7 +5,9 @@ A responsive QR-ready restaurant menu and operations starter inspired by modern 
 ## Included features
 
 - Customer menu with categories, search, veg/non-veg markers, bestseller labels and cart
-- Customer order placement with table number, customer name and special instructions
+- Dedicated customer checkout page and order placement with table number, customer name and special instructions
+- Customer My Orders page with status tracking on the same browser/device
+- Restaurant promotional reels: customers can watch videos; admins can publish/delete reels
 - Waiter-call requests
 - Admin login, overview, menu CRUD, dish availability, order status workflow
 - Restaurant profile settings
@@ -52,6 +54,17 @@ Create a **Web Service** from your GitHub repository.
 - Set `PUBLIC_URL` to the deployed website URL (for correct QR links).
 
 The Express server serves the built React app and API from the same origin.
+
+### Promotional reel uploads
+
+The restaurant admin has a **Promotional reels** page. Admins can publish a secure HTTPS video URL immediately, or upload a video file using Cloudinary. To enable file uploads:
+
+1. Create a Cloudinary account and copy your Cloud name.
+2. In Cloudinary, create an **unsigned upload preset** with video uploads enabled. Restrict allowed formats and maximum file size for your needs.
+3. Add these variables to the Render service environment: `VITE_CLOUDINARY_CLOUD_NAME` and `VITE_CLOUDINARY_UPLOAD_PRESET`.
+4. Save the variables and redeploy so Vite includes them in the frontend build.
+
+The app uploads video files directly to Cloudinary and stores the resulting HTTPS video URL with the reel record. Do not use an unrestricted upload preset. Reel metadata currently uses the same JSON-file persistence as the rest of this prototype; migrate it to Supabase/PostgreSQL before production use.
 
 ### Persistence warning
 
