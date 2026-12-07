@@ -64,7 +64,7 @@ async function sendWhatsAppOrderConfirmation(order) {
       method: "POST",
       headers: { Authorization: "Bearer " + accessToken, "Content-Type": "application/json" },
       body: JSON.stringify({
-        messaging_product: "whatsapp", recipient_type: "individual", to: order.customerPhone.replace(/\\D/g, ""), type: "template",
+        messaging_product: "whatsapp", recipient_type: "individual", to: order.customerPhone.replace(/\D/g, ""), type: "template",
         template: {
           name: templateName, language: { code: process.env.WHATSAPP_TEMPLATE_LANGUAGE || "en_US" },
           components: [{ type: "body", parameters: [
