@@ -71,7 +71,7 @@ function App() {
       </div>
     </header>
 
-    {!isAdminPage && page !== "login" && <>
+    {!isAdminPage && page === "menu" && <>
       <section className="hero">
         <div className="hero-copy"><span className="eyebrow"><span className="live-dot"/> FRESHLY PREPARED · MADE WITH LOVE</span><h1>Good food.<br/><em>Great moments.</em></h1><p>{data?.restaurant?.tagline || "A little taste of something wonderful. Discover flavours made to bring people together."}</p><div className="hero-meta"><span><Clock3 size={15}/> 25–35 min</span><i/><span><ChefHat size={16}/> Chef's specials</span><i/><span><Leaf size={15}/> Fresh ingredients</span></div></div>
         <div className="hero-art"><div className="hero-image-wrap"><img src="https://images.unsplash.com/photo-1547592180-85f173990554?w=1200" alt="Beautifully served Indian meal"/><div className="image-stamp"><Flame size={15}/><span>MADE FRESH<br/><b>EVERY DAY</b></span></div></div><div className="hero-orbit orbit-one"/><div className="hero-orbit orbit-two"/></div>
