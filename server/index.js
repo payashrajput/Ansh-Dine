@@ -45,6 +45,10 @@ async function initializeDatabase() {
     [process.env.RESTAURANT_NAME || "Ansh Dine", DEFAULT_SLUG, "A little taste of something wonderful", "Your city, India", ""]
   );
   const restaurantId = r.rows[0].id;
+  // Backward-compatible promotion media migration for existing installations.
+  await pool.query("ALTER TABLE reels ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'video'");
+  await pool.query("ALTER TABLE reels ADD COLUMN IF NOT EXISTS media_url TEXT");
+  await pool.query("UPDATE reels SET media_url=video_url WHERE media_url IS NULL AND video_url IS NOT NULL");
   const count = await pool.query("SELECT COUNT(*)::int AS count FROM menu_items WHERE restaurant_id=$1", [restaurantId]);
   if (count.rows[0].count === 0) {
     for (const item of seedMenu) await pool.query(
@@ -76,7 +80,7 @@ const restaurantShape = r => ({ id:r.id, name:r.name, slug:r.slug, tagline:r.tag
 const menuShape = r => ({ id:r.id, name:r.name, category:r.category, price:Number(r.price), description:r.description, image:r.image, veg:r.veg, available:r.available, popular:r.popular });
 const orderShape = r => ({ id:r.id, items:r.items, table:Number(r.table_number), customerName:r.customer_name, note:r.note, total:Number(r.total), status:r.status, createdAt:r.created_at });
 const callShape = r => ({ id:r.id, table:Number(r.table_number), kind:r.kind, status:r.status, createdAt:r.created_at });
-const reelShape = r => ({ id:r.id, title:r.title, caption:r.caption, videoUrl:r.video_url, createdAt:r.created_at });
+const reelShape = r => ({ id:r.id, title:r.title, caption:r.caption, mediaType:r.media_type || "video", mediaUrl:r.media_url || r.video_url, videoUrl:r.video_url, createdAt:r.created_at });
 
 async function getRestaurant(slug) {
   const result = await pool.query("SELECT * FROM restaurants WHERE slug=$1 AND status='active'",[slug || DEFAULT_SLUG]);
@@ -218,9 +222,11 @@ app.delete("/api/admin/menu/:id",auth,async(req,res)=>{
   res.json({ok:true,deleted:q.rowCount});
 });
 app.post("/api/admin/reels",auth,async(req,res)=>{
-  const {title,caption,videoUrl}=req.body||{};
-  if(!title||!/^https:\/\//i.test(String(videoUrl||""))) return res.status(400).json({error:"A title and secure HTTPS video URL are required."});
-  const q=await pool.query("INSERT INTO reels(restaurant_id,title,caption,video_url) VALUES($1,$2,$3,$4) RETURNING *",[tenantId(req),String(title).slice(0,90),String(caption||"").slice(0,240),String(videoUrl)]);
+  const {title,caption,videoUrl,mediaUrl}=req.body||{};
+  const mediaType=req.body?.mediaType==="image"?"image":"video";
+  const url=String(mediaUrl||videoUrl||"");
+  if(!title||!/^https:\/\//i.test(url)) return res.status(400).json({error:"A title and secure HTTPS media URL are required."});
+  const q=await pool.query("INSERT INTO reels(restaurant_id,title,caption,video_url,media_type,media_url) VALUES($1,$2,$3,$4,$5,$6) RETURNING *",[tenantId(req),String(title).slice(0,90),String(caption||"").slice(0,240),mediaType==="video"?url:null,mediaType,url]);
   res.status(201).json({reel:reelShape(q.rows[0])});
 });
 app.delete("/api/admin/reels/:id",auth,async(req,res)=>{
