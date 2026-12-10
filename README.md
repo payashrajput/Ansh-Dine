@@ -13,7 +13,7 @@ A responsive QR-ready restaurant menu and operations starter inspired by modern 
 - Restaurant profile settings
 - Table QR-code generation and PNG download
 - Dark and light themes
-- Express API with JSON-file persistence for a simple no-database local demo
+- Express API backed by PostgreSQL, with tenant-scoped restaurant data
 
 ## Requirements
 
@@ -50,7 +50,7 @@ Create a **Web Service** from your GitHub repository.
 - Build command: `npm install && npm run build`
 - Start command: `npm start`
 - Environment: `NODE_ENV=production`
-- Add `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `RESTAURANT_NAME`
+- Add `DATABASE_URL` (Neon pooled connection string), `JWT_SECRET` (at least 32 random characters), `DEFAULT_RESTAURANT_SLUG=ansh-dine`, `RESTAURANT_NAME`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `MASTER_ADMIN_USERNAME`, and `MASTER_ADMIN_PASSWORD`
 - Set `PUBLIC_URL` to the deployed website URL (for correct QR links).
 
 The Express server serves the built React app and API from the same origin.
@@ -66,13 +66,23 @@ The restaurant admin has a **Promotional reels** page. Admins can publish a secu
 
 The app uploads video files directly to Cloudinary and stores the resulting HTTPS video URL with the reel record. Do not use an unrestricted upload preset. Reel metadata currently uses the same JSON-file persistence as the rest of this prototype; migrate it to Supabase/PostgreSQL before production use.
 
-### Persistence warning
+### PostgreSQL setup and multi-restaurant accounts
 
-The starter stores data in `server/data.json`. This is suitable for local testing and a prototype, but not reliable on ephemeral hosting: a redeploy/restart can lose data, and it is not a production multi-restaurant database. Before accepting real customer orders, migrate persistence to Supabase/PostgreSQL, add backups, rate limiting, HTTPS-only deployment, and production-grade admin account management. Never use the demo credentials in production.
+1. Create a Neon PostgreSQL project and copy its pooled connection string.
+2. Run the SQL in `database/schema.sql` once in the Neon SQL Editor.
+3. Add the environment variables listed in `.env.example` to Render. Keep all passwords and `DATABASE_URL` private.
+4. Set `ADMIN_USERNAME` and `ADMIN_PASSWORD` for the first Ansh Dine restaurant owner. Set a separate `MASTER_ADMIN_USERNAME` and `MASTER_ADMIN_PASSWORD` for the platform owner.
+5. Deploy only after the schema and environment variables are ready.
 
-## Supabase production migration
+The API now stores menu items, orders, waiter calls, reels, restaurant profiles, restaurant users, and table QR data in PostgreSQL. Restaurant-specific data is filtered using the restaurant ID from the signed server-side login token. Public customer menus use `/?restaurant=restaurant-slug`; table QR links include both restaurant slug and table number.
 
-A production-ready Supabase schema and migration is intentionally a separate setup step because it requires your Supabase project URL, database design choice, and service-role secret to be configured securely as Render environment variables. Never put a Supabase service-role key in frontend code or commit it to Git.
+Platform owner endpoints:
+- `POST /api/platform/login`
+- `GET /api/platform/restaurants` (platform token)
+- `POST /api/platform/restaurants` (platform token; creates restaurant and owner credentials)
+- `PATCH /api/platform/restaurants/:id/status` (platform token)
+
+A new restaurant owner must change the temporary password using `POST /api/admin/change-password` after sign-in. The platform login and provisioning API are available; a dedicated visual platform-owner dashboard is the next UI step.
 
 ## API quick reference
 
