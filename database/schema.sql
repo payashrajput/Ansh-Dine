@@ -88,7 +88,9 @@ CREATE TABLE IF NOT EXISTS reels (
   restaurant_id UUID NOT NULL REFERENCES restaurants(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
   caption TEXT NOT NULL DEFAULT '',
-  video_url TEXT NOT NULL,
+  video_url TEXT,
+  media_type TEXT NOT NULL DEFAULT 'video' CHECK (media_type IN ('video','image')),
+  media_url TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS reels_tenant_created_idx ON reels(restaurant_id, created_at DESC);
