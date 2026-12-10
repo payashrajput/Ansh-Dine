@@ -48,6 +48,7 @@ async function initializeDatabase() {
   // Backward-compatible promotion media migration for existing installations.
   await pool.query("ALTER TABLE reels ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'video'");
   await pool.query("ALTER TABLE reels ADD COLUMN IF NOT EXISTS media_url TEXT");
+  await pool.query("ALTER TABLE reels ALTER COLUMN video_url DROP NOT NULL");
   await pool.query("UPDATE reels SET media_url=video_url WHERE media_url IS NULL AND video_url IS NOT NULL");
   const count = await pool.query("SELECT COUNT(*)::int AS count FROM menu_items WHERE restaurant_id=$1", [restaurantId]);
   if (count.rows[0].count === 0) {
