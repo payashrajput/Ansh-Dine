@@ -75,7 +75,23 @@ function App() {
       }
       notificationSnapshot.current = next;
       setData(d); setRestaurantForm(d.restaurant);
-    } catch (e) { setAdmin(false); notify(e.message); }
+    } catch (e) {
+      // A suspended restaurant receives 403 from every protected API call.
+      // Clear its local session and return it to the login screen immediately.
+      if (/suspended|deactivated/i.test(e.message)) {
+        localStorage.removeItem("ansh_admin_token");
+        setAdmin(false);
+        setData(null);
+        notificationSnapshot.current = null;
+        setPage("login");
+        notify("Restaurant access suspended. You have been logged out. Contact the platform administrator.");
+      } else {
+        setAdmin(false);
+        localStorage.removeItem("ansh_admin_token");
+        setPage("login");
+        notify(e.message);
+      }
+    }
   };
   useEffect(() => { loadMenu(); loadReels(); loadCustomerOrders(); }, []);
   useEffect(() => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, [dark]);
