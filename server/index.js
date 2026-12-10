@@ -235,6 +235,31 @@ app.put("/api/admin/restaurant",auth,async(req,res)=>{
     [p.name==null?null:String(p.name).slice(0,100),p.tagline==null?null:String(p.tagline).slice(0,180),p.address==null?null:String(p.address).slice(0,200),p.phone==null?null:String(p.phone).slice(0,30),tenantId(req)]);
   res.json({restaurant:restaurantShape(q.rows[0])});
 });
+app.post("/api/admin/tables",auth,async(req,res)=>{
+  const label=String(req.body?.label||"").trim().slice(0,60);
+  const client=await pool.connect();
+  try {
+    await client.query("BEGIN");
+    // Lock this restaurant row so simultaneous table additions get distinct numbers.
+    await client.query("SELECT id FROM restaurants WHERE id=$1 FOR UPDATE",[tenantId(req)]);
+    const next=await client.query("SELECT COALESCE(MAX(number),0)+1 AS number FROM restaurant_tables WHERE restaurant_id=$1",[tenantId(req)]);
+    const number=Number(next.rows[0].number);
+    const saved=await client.query("INSERT INTO restaurant_tables(restaurant_id,number,label) VALUES($1,$2,$3) RETURNING id,number,label",[tenantId(req),number,label||`Table ${number}`]);
+    await client.query("COMMIT");
+    res.status(201).json({table:saved.rows[0]});
+  } catch(e) {
+    await client.query("ROLLBACK");
+    console.error(e);
+    res.status(500).json({error:"Could not add table."});
+  } finally { client.release(); }
+});
+app.delete("/api/admin/tables/:id",auth,async(req,res)=>{
+  try {
+    const q=await pool.query("DELETE FROM restaurant_tables WHERE id::text=$1 AND restaurant_id=$2 RETURNING id",[req.params.id,tenantId(req)]);
+    if(!q.rowCount) return res.status(404).json({error:"Table not found."});
+    res.json({ok:true,deleted:q.rowCount});
+  } catch(e) { console.error(e); res.status(500).json({error:"Could not remove table."}); }
+});
 app.get("/api/admin/qr/:table",auth,async(req,res)=>{
   const origin=process.env.PUBLIC_URL||`${req.protocol}://${req.get("host")}`;
   const q=await pool.query("SELECT slug FROM restaurants WHERE id=$1",[tenantId(req)]);
