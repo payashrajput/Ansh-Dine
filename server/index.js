@@ -4,128 +4,284 @@ import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import QRCode from "qrcode";
-import fs from "node:fs";
 import path from "node:path";
+import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { v4 as uuid } from "uuid";
+import pg from "pg";
 
 dotenv.config();
+const { Pool } = pg;
 const app = express();
 const PORT = process.env.PORT || 4000;
-const SECRET = process.env.JWT_SECRET || "local-development-secret-change-before-deploy";
+const SECRET = process.env.JWT_SECRET;
+const DEFAULT_SLUG = process.env.DEFAULT_RESTAURANT_SLUG || "ansh-dine";
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: process.env.DATABASE_URL?.includes("neon.tech") ? { rejectUnauthorized: false } : undefined,
+  max: 5,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000
+});
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_FILE = path.join(__dirname, "data.json");
-
 app.use(cors());
 app.use(express.json({ limit: "2mb" }));
 
-const seed = {
-  restaurant: { name: process.env.RESTAURANT_NAME || "Ansh Dine", tagline: "A little taste of something wonderful", address: "Your city, India", phone: "+91 98765 43210", currency: "₹" },
-  categories: ["All", "Starters", "Main Course", "Breads", "Desserts", "Beverages"],
-  menu: [
-    { id: "m1", name: "Paneer Tikka", category: "Starters", price: 249, description: "Smoky cottage cheese, marinated in house spices.", image: "https://images.unsplash.com/photo-1567188040759-fb8a883dc6d8?w=900", veg: true, available: true, popular: true },
-    { id: "m2", name: "Crispy Corn", category: "Starters", price: 179, description: "Golden sweet corn tossed with herbs and chilli.", image: "https://images.unsplash.com/photo-1630384060421-cb20d0e0649d?w=900", veg: true, available: true, popular: false },
-    { id: "m3", name: "Dal Makhani", category: "Main Course", price: 289, description: "Slow-cooked black lentils finished with cream.", image: "https://images.unsplash.com/photo-1546833999-b9f581a1996d?w=900", veg: true, available: true, popular: true },
-    { id: "m4", name: "Butter Chicken", category: "Main Course", price: 369, description: "Tender chicken in a silky tomato and butter gravy.", image: "https://images.unsplash.com/photo-1603894584373-5ac82b2ae398?w=900", veg: false, available: true, popular: true },
-    { id: "m5", name: "Garlic Naan", category: "Breads", price: 69, description: "Soft tandoor-baked naan with garlic butter.", image: "https://images.unsplash.com/photo-1600628422019-6c2b6b6e5f0d?w=900", veg: true, available: true, popular: false },
-    { id: "m6", name: "Gulab Jamun", category: "Desserts", price: 119, description: "Warm milk dumplings soaked in fragrant syrup.", image: "https://images.unsplash.com/photo-1666190094766-7b7b3f9e6e5b?w=900", veg: true, available: true, popular: false },
-    { id: "m7", name: "Mango Lassi", category: "Beverages", price: 99, description: "Chilled yogurt blended with ripe mango.", image: "https://images.unsplash.com/photo-1570197788417-0e82375c9371?w=900", veg: true, available: true, popular: false }
-  ],
-  tables: Array.from({ length: 8 }, (_, i) => ({ id: `t${i+1}`, number: i+1, label: `Table ${i+1}` })),
-  orders: [],
-  calls: [],
-  reels: []
-};
+const seedMenu = [
+  ["Paneer Tikka","Starters",249,"Smoky cottage cheese, marinated in house spices.","https://images.unsplash.com/photo-1567188040759-fb8a883dc6d8?w=900",true,true],
+  ["Crispy Corn","Starters",179,"Golden sweet corn tossed with herbs and chilli.","https://images.unsplash.com/photo-1630384060421-cb20d0e0649d?w=900",true,false],
+  ["Dal Makhani","Main Course",289,"Slow-cooked black lentils finished with cream.","https://images.unsplash.com/photo-1546833999-b9f581a1996d?w=900",true,true],
+  ["Butter Chicken","Main Course",369,"Tender chicken in a silky tomato and butter gravy.","https://images.unsplash.com/photo-1603894584373-5ac82b2ae398?w=900",false,true],
+  ["Garlic Naan","Breads",69,"Soft tandoor-baked naan with garlic butter.","https://images.unsplash.com/photo-1600628422019-6c2b6b6e5f0d?w=900",true,false],
+  ["Gulab Jamun","Desserts",119,"Warm milk dumplings soaked in fragrant syrup.","https://images.unsplash.com/photo-1666190094766-7b7b3f9e6e5b?w=900",true,false],
+  ["Mango Lassi","Beverages",99,"Chilled yogurt blended with ripe mango.","https://images.unsplash.com/photo-1570197788417-0e82375c9371?w=900",true,false]
+];
 
-function load() {
+async function initializeDatabase() {
+  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required. Add your Neon connection string in Render.");
+  if (!SECRET || SECRET.length < 32) throw new Error("Set JWT_SECRET to a random value of at least 32 characters.");
+  const r = await pool.query(
+    "INSERT INTO restaurants(name,slug,tagline,address,phone) VALUES($1,$2,$3,$4,$5) ON CONFLICT(slug) DO UPDATE SET updated_at=NOW() RETURNING id",
+    [process.env.RESTAURANT_NAME || "Ansh Dine", DEFAULT_SLUG, "A little taste of something wonderful", "Your city, India", ""]
+  );
+  const restaurantId = r.rows[0].id;
+  const count = await pool.query("SELECT COUNT(*)::int AS count FROM menu_items WHERE restaurant_id=$1", [restaurantId]);
+  if (count.rows[0].count === 0) {
+    for (const item of seedMenu) await pool.query(
+      "INSERT INTO menu_items(restaurant_id,name,category,price,description,image,veg,popular) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+      [restaurantId,...item]
+    );
+  }
+  const tableCount = await pool.query("SELECT COUNT(*)::int AS count FROM restaurant_tables WHERE restaurant_id=$1", [restaurantId]);
+  if (tableCount.rows[0].count === 0) {
+    for (let n=1;n<=8;n++) await pool.query("INSERT INTO restaurant_tables(restaurant_id,number,label) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",[restaurantId,n,`Table ${n}`]);
+  }
+  if (process.env.ADMIN_USERNAME && process.env.ADMIN_PASSWORD) {
+    const hash = await bcrypt.hash(process.env.ADMIN_PASSWORD, 12);
+    await pool.query(
+      "INSERT INTO restaurant_users(restaurant_id,username,password_hash,display_name,role,must_change_password) VALUES($1,$2,$3,$4,'owner',false) ON CONFLICT(username) DO NOTHING",
+      [restaurantId,process.env.ADMIN_USERNAME.toLowerCase(),hash,"Restaurant Owner"]
+    );
+  }
+  if (process.env.MASTER_ADMIN_USERNAME && process.env.MASTER_ADMIN_PASSWORD) {
+    const hash = await bcrypt.hash(process.env.MASTER_ADMIN_PASSWORD, 12);
+    await pool.query(
+      "INSERT INTO platform_admins(username,password_hash) VALUES($1,$2) ON CONFLICT(username) DO NOTHING",
+      [process.env.MASTER_ADMIN_USERNAME.toLowerCase(),hash]
+    );
+  }
+  console.log("Neon database initialized. Default restaurant:", DEFAULT_SLUG);
+}
+const restaurantShape = r => ({ id:r.id, name:r.name, slug:r.slug, tagline:r.tagline, address:r.address, phone:r.phone, currency:r.currency });
+const menuShape = r => ({ id:r.id, name:r.name, category:r.category, price:Number(r.price), description:r.description, image:r.image, veg:r.veg, available:r.available, popular:r.popular });
+const orderShape = r => ({ id:r.id, items:r.items, table:Number(r.table_number), customerName:r.customer_name, note:r.note, total:Number(r.total), status:r.status, createdAt:r.created_at });
+const callShape = r => ({ id:r.id, table:Number(r.table_number), kind:r.kind, status:r.status, createdAt:r.created_at });
+const reelShape = r => ({ id:r.id, title:r.title, caption:r.caption, videoUrl:r.video_url, createdAt:r.created_at });
+
+async function getRestaurant(slug) {
+  const result = await pool.query("SELECT * FROM restaurants WHERE slug=$1 AND status='active'",[slug || DEFAULT_SLUG]);
+  return result.rows[0] || null;
+}
+function sign(payload) { return jwt.sign(payload,SECRET,{expiresIn:"12h"}); }
+function auth(req,res,next) {
   try {
-    if (!fs.existsSync(DATA_FILE)) fs.writeFileSync(DATA_FILE, JSON.stringify(seed, null, 2));
-    return JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
-  } catch { return structuredClone(seed); }
+    const token=(req.headers.authorization||"").replace(/^Bearer\s+/i,"");
+    req.user=jwt.verify(token,SECRET);
+    if(req.user.role!=="restaurant") return res.status(403).json({error:"Restaurant account required."});
+    next();
+  } catch { res.status(401).json({error:"Please sign in again."}); }
 }
-let db = load();
-function save() { fs.writeFileSync(DATA_FILE, JSON.stringify(db, null, 2)); }
-function auth(req, res, next) {
-  const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
-  try { req.admin = jwt.verify(token, SECRET); next(); }
-  catch { res.status(401).json({ error: "Please sign in again." }); }
+function masterAuth(req,res,next) {
+  try {
+    const token=(req.headers.authorization||"").replace(/^Bearer\s+/i,"");
+    req.user=jwt.verify(token,SECRET);
+    if(req.user.role!=="platform_admin") return res.status(403).json({error:"Platform administrator access required."});
+    next();
+  } catch { res.status(401).json({error:"Please sign in again."}); }
 }
-const safeOrder = o => ({ ...o, items: o.items.map(i => ({ ...i })) });
+const tenantId=req=>req.user.restaurantId;
+app.get("/api/health",async(_,res)=>{ try { await pool.query("SELECT 1"); res.json({ok:true,app:"Ansh Dine API",database:"connected"}); } catch { res.status(503).json({ok:false,database:"unavailable"}); }});
 
-app.get("/api/health", (_, res) => res.json({ ok: true, app: "Ansh Dine API" }));
-app.get("/api/reels", (_, res) => res.json({ reels: db.reels || [] }));
-app.get("/api/orders/:id", (req, res) => { const order = db.orders.find(o => o.id === req.params.id); if (!order) return res.status(404).json({ error: "Order not found." }); res.json({ order: safeOrder(order) }); });
-app.get("/api/menu", (req, res) => {
-  const table = Number(req.query.table || 0);
-  res.json({ restaurant: db.restaurant, categories: db.categories, menu: db.menu.filter(x => x.available), table });
+app.get("/api/menu",async(req,res)=>{
+  try {
+    const restaurant=await getRestaurant(req.query.restaurant);
+    if(!restaurant) return res.status(404).json({error:"Restaurant menu not found or unavailable."});
+    const [m,c]=await Promise.all([
+      pool.query("SELECT * FROM menu_items WHERE restaurant_id=$1 AND available=true ORDER BY created_at",[restaurant.id]),
+      pool.query("SELECT categories FROM restaurants WHERE id=$1",[restaurant.id])
+    ]);
+    res.json({restaurant:restaurantShape(restaurant),categories:c.rows[0].categories,menu:m.rows.map(menuShape),table:Number(req.query.table||0)});
+  } catch(e) { console.error(e); res.status(500).json({error:"Could not load menu."}); }
 });
-app.post("/api/orders", (req, res) => {
-  const { items, table, customerName, note } = req.body || {};
-  if (!Array.isArray(items) || !items.length) return res.status(400).json({ error: "Your cart is empty." });
-  const clean = items.map(i => {
-    const item = db.menu.find(m => m.id === i.id && m.available);
-    if (!item) throw new Error("One of the selected dishes is unavailable.");
-    const qty = Math.max(1, Math.min(20, Number(i.qty) || 1));
-    return { id: item.id, name: item.name, price: item.price, qty, veg: item.veg };
-  });
-  const order = { id: `OD${Date.now().toString().slice(-7)}`, items: clean, table: Number(table) || 0, customerName: String(customerName || "Guest").slice(0, 60), note: String(note || "").slice(0, 300), total: clean.reduce((s, i) => s + i.price * i.qty, 0), status: "Received", createdAt: new Date().toISOString() };
-  db.orders.unshift(order); save();
-  res.status(201).json({ order: safeOrder(order) });
+app.get("/api/reels",async(req,res)=>{
+  try { const restaurant=await getRestaurant(req.query.restaurant); if(!restaurant) return res.json({reels:[]});
+    const q=await pool.query("SELECT * FROM reels WHERE restaurant_id=$1 ORDER BY created_at DESC",[restaurant.id]);
+    res.json({reels:q.rows.map(reelShape)});
+  } catch(e) { console.error(e); res.status(500).json({error:"Could not load reels."}); }
 });
-app.post("/api/calls", (req, res) => {
-  const call = { id: uuid(), table: Number(req.body?.table) || 0, kind: String(req.body?.kind || "Waiter").slice(0, 30), status: "Pending", createdAt: new Date().toISOString() };
-  db.calls.unshift(call); save(); res.status(201).json({ call });
+app.get("/api/orders/:id",async(req,res)=>{
+  try { const restaurant=await getRestaurant(req.query.restaurant); if(!restaurant) return res.status(404).json({error:"Order not found."});
+    const q=await pool.query("SELECT * FROM orders WHERE id=$1 AND restaurant_id=$2",[req.params.id,restaurant.id]);
+    if(!q.rowCount) return res.status(404).json({error:"Order not found."});
+    res.json({order:orderShape(q.rows[0])});
+  } catch(e) { console.error(e); res.status(500).json({error:"Could not load order."}); }
 });
-app.post("/api/admin/login", async (req, res) => {
-  const email = String(req.body?.email || "").toLowerCase();
-  const password = String(req.body?.password || "");
-  const expectedEmail = (process.env.ADMIN_EMAIL || "admin@anshdine.in").toLowerCase();
-  const expectedPassword = process.env.ADMIN_PASSWORD || "ChangeMe123!";
-  if (email !== expectedEmail || password !== expectedPassword) return res.status(401).json({ error: "Incorrect email or password." });
-  const token = jwt.sign({ email, role: "admin" }, SECRET, { expiresIn: "12h" });
-  res.json({ token, email });
+app.post("/api/orders",async(req,res)=>{
+  try {
+    const {items,table,customerName,note,restaurant:slug}=req.body||{};
+    if(!Array.isArray(items)||!items.length) return res.status(400).json({error:"Your cart is empty."});
+    const restaurant=await getRestaurant(slug);
+    if(!restaurant) return res.status(404).json({error:"Restaurant not found."});
+    const ids=items.map(i=>String(i.id));
+    const q=await pool.query("SELECT * FROM menu_items WHERE restaurant_id=$1 AND id::text=ANY($2::text[]) AND available=true",[restaurant.id,ids]);
+    const byId=new Map(q.rows.map(x=>[x.id.toString(),x]));
+    const clean=items.map(i=>{
+      const item=byId.get(String(i.id));
+      if(!item) throw new Error("One of the selected dishes is unavailable.");
+      const qty=Math.max(1,Math.min(20,Number(i.qty)||1));
+      return {id:item.id,name:item.name,price:Number(item.price),qty,veg:item.veg};
+    });
+    const id=`OD${Date.now().toString().slice(-7)}${Math.floor(Math.random()*90+10)}`;
+    const total=clean.reduce((s,i)=>s+i.price*i.qty,0);
+    const saved=await pool.query("INSERT INTO orders(id,restaurant_id,items,table_number,customer_name,note,total) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *",
+      [id,restaurant.id,JSON.stringify(clean),Number(table)||0,String(customerName||"Guest").slice(0,60),String(note||"").slice(0,300),total]);
+    res.status(201).json({order:orderShape(saved.rows[0])});
+  } catch(e) { if(e.message.includes("unavailable")) return res.status(400).json({error:e.message}); console.error(e); res.status(500).json({error:"Could not place order."}); }
 });
-app.get("/api/admin/overview", auth, (_, res) => res.json({ restaurant: db.restaurant, menu: db.menu, orders: db.orders, calls: db.calls, tables: db.tables, categories: db.categories, reels: db.reels || [] }));
-app.post("/api/admin/menu", auth, (req, res) => {
-  const p = req.body || {};
-  if (!p.name || !p.category || !Number.isFinite(Number(p.price))) return res.status(400).json({ error: "Name, category and valid price are required." });
-  const item = { id: uuid(), name: String(p.name).slice(0, 80), category: String(p.category), price: Number(p.price), description: String(p.description || "").slice(0, 220), image: String(p.image || ""), veg: p.veg !== false, available: true, popular: !!p.popular };
-  db.menu.push(item); save(); res.status(201).json({ item });
-});
-app.put("/api/admin/menu/:id", auth, (req, res) => {
-  const item = db.menu.find(x => x.id === req.params.id);
-  if (!item) return res.status(404).json({ error: "Menu item not found." });
-  Object.assign(item, req.body, { price: Number(req.body.price ?? item.price) }); save(); res.json({ item });
-});
-app.delete("/api/admin/menu/:id", auth, (req, res) => {
-  db.menu = db.menu.filter(x => x.id !== req.params.id); save(); res.json({ ok: true });
-});
-app.post("/api/admin/reels", auth, (req, res) => { const { title, caption, videoUrl } = req.body || {}; if (!title || !/^https:\/\//i.test(String(videoUrl || ""))) return res.status(400).json({ error: "A title and secure HTTPS video URL are required." }); const reel = { id: uuid(), title: String(title).slice(0, 90), caption: String(caption || "").slice(0, 240), videoUrl: String(videoUrl), createdAt: new Date().toISOString() }; db.reels = db.reels || []; db.reels.unshift(reel); save(); res.status(201).json({ reel }); });
-app.delete("/api/admin/reels/:id", auth, (req, res) => { db.reels = (db.reels || []).filter(r => r.id !== req.params.id); save(); res.json({ ok: true }); });
-app.patch("/api/admin/orders/:id", auth, (req, res) => {
-  const order = db.orders.find(x => x.id === req.params.id);
-  if (!order) return res.status(404).json({ error: "Order not found." });
-  const allowed = ["Received", "Preparing", "Ready", "Completed", "Cancelled"];
-  if (!allowed.includes(req.body.status)) return res.status(400).json({ error: "Invalid order status." });
-  order.status = req.body.status; save(); res.json({ order });
-});
-app.patch("/api/admin/calls/:id", auth, (req, res) => {
-  const call = db.calls.find(x => x.id === req.params.id);
-  if (!call) return res.status(404).json({ error: "Call not found." });
-  call.status = "Attended"; save(); res.json({ call });
-});
-app.put("/api/admin/restaurant", auth, (req, res) => {
-  db.restaurant = { ...db.restaurant, ...req.body }; save(); res.json({ restaurant: db.restaurant });
-});
-app.get("/api/admin/qr/:table", auth, async (req, res) => {
-  const origin = process.env.PUBLIC_URL || `${req.protocol}://${req.get("host")}`;
-  const url = `${origin}/?table=${encodeURIComponent(req.params.table)}`;
-  res.json({ url, dataUrl: await QRCode.toDataURL(url, { width: 600, margin: 2 }) });
+app.post("/api/calls",async(req,res)=>{
+  try { const restaurant=await getRestaurant(req.body?.restaurant); if(!restaurant) return res.status(404).json({error:"Restaurant not found."});
+    const q=await pool.query("INSERT INTO waiter_calls(restaurant_id,table_number,kind) VALUES($1,$2,$3) RETURNING *",
+      [restaurant.id,Number(req.body?.table)||0,String(req.body?.kind||"Waiter").slice(0,30)]);
+    res.status(201).json({call:callShape(q.rows[0])});
+  } catch(e) { console.error(e); res.status(500).json({error:"Could not send waiter request."}); }
 });
 
-const dist = path.resolve(__dirname, "../dist");
-if (fs.existsSync(dist)) {
+app.post("/api/admin/login",async(req,res)=>{
+  try {
+    const username=String(req.body?.username||req.body?.email||"").trim().toLowerCase();
+    const password=String(req.body?.password||"");
+    const q=await pool.query("SELECT u.*,r.slug,r.name AS restaurant_name,r.status AS restaurant_status FROM restaurant_users u JOIN restaurants r ON r.id=u.restaurant_id WHERE u.username=$1 AND u.active=true",[username]);
+    const user=q.rows[0];
+    if(!user||user.restaurant_status!=="active"||!(await bcrypt.compare(password,user.password_hash))) return res.status(401).json({error:"Incorrect username or password, or account is inactive."});
+    const token=sign({role:"restaurant",restaurantId:user.restaurant_id,username:user.username,userId:user.id});
+    res.json({token,username:user.username,restaurant:{name:user.restaurant_name,slug:user.slug},mustChangePassword:user.must_change_password});
+  } catch(e) { console.error(e); res.status(500).json({error:"Login failed."}); }
+});
+app.post("/api/admin/change-password",auth,async(req,res)=>{
+  const password=String(req.body?.newPassword||"");
+  if(password.length<10) return res.status(400).json({error:"Use at least 10 characters for the new password."});
+  const hash=await bcrypt.hash(password,12);
+  await pool.query("UPDATE restaurant_users SET password_hash=$1,must_change_password=false WHERE id=$2 AND restaurant_id=$3",[hash,req.user.userId,tenantId(req)]);
+  res.json({ok:true});
+});
+app.get("/api/admin/overview",auth,async(req,res)=>{
+  try {
+    const id=tenantId(req);
+    const [r,m,o,c,t,v]=await Promise.all([
+      pool.query("SELECT * FROM restaurants WHERE id=$1",[id]),
+      pool.query("SELECT * FROM menu_items WHERE restaurant_id=$1 ORDER BY created_at DESC",[id]),
+      pool.query("SELECT * FROM orders WHERE restaurant_id=$1 ORDER BY created_at DESC LIMIT 500",[id]),
+      pool.query("SELECT * FROM waiter_calls WHERE restaurant_id=$1 ORDER BY created_at DESC LIMIT 500",[id]),
+      pool.query("SELECT * FROM restaurant_tables WHERE restaurant_id=$1 ORDER BY number",[id]),
+      pool.query("SELECT * FROM reels WHERE restaurant_id=$1 ORDER BY created_at DESC",[id])
+    ]);
+    const restaurant=r.rows[0];
+    res.json({restaurant:restaurantShape(restaurant),menu:m.rows.map(menuShape),orders:o.rows.map(orderShape),calls:c.rows.map(callShape),tables:t.rows.map(x=>({id:x.id,number:x.number,label:x.label})),categories:restaurant.categories,reels:v.rows.map(reelShape)});
+  } catch(e) { console.error(e); res.status(500).json({error:"Could not load dashboard."}); }
+});
+app.post("/api/admin/menu",auth,async(req,res)=>{
+  const p=req.body||{};
+  if(!p.name||!p.category||!Number.isFinite(Number(p.price))||Number(p.price)<0) return res.status(400).json({error:"Name, category and valid price are required."});
+  const q=await pool.query("INSERT INTO menu_items(restaurant_id,name,category,price,description,image,veg,popular) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *",
+    [tenantId(req),String(p.name).slice(0,80),String(p.category).slice(0,60),Number(p.price),String(p.description||"").slice(0,220),String(p.image||""),p.veg!==false,!!p.popular]);
+  res.status(201).json({item:menuShape(q.rows[0])});
+});
+app.put("/api/admin/menu/:id",auth,async(req,res)=>{
+  const p=req.body||{};
+  const q=await pool.query("UPDATE menu_items SET name=COALESCE($1,name),category=COALESCE($2,category),price=COALESCE($3,price),description=COALESCE($4,description),image=COALESCE($5,image),veg=COALESCE($6,veg),available=COALESCE($7,available),popular=COALESCE($8,popular) WHERE id::text=$9 AND restaurant_id=$10 RETURNING *",
+    [p.name==null?null:String(p.name).slice(0,80),p.category==null?null:String(p.category),p.price==null?null:Number(p.price),p.description==null?null:String(p.description),p.image==null?null:String(p.image),p.veg??null,p.available??null,p.popular??null,req.params.id,tenantId(req)]);
+  if(!q.rowCount) return res.status(404).json({error:"Menu item not found."});
+  res.json({item:menuShape(q.rows[0])});
+});
+app.delete("/api/admin/menu/:id",auth,async(req,res)=>{
+  const q=await pool.query("DELETE FROM menu_items WHERE id::text=$1 AND restaurant_id=$2",[req.params.id,tenantId(req)]);
+  res.json({ok:true,deleted:q.rowCount});
+});
+app.post("/api/admin/reels",auth,async(req,res)=>{
+  const {title,caption,videoUrl}=req.body||{};
+  if(!title||!/^https:\/\//i.test(String(videoUrl||""))) return res.status(400).json({error:"A title and secure HTTPS video URL are required."});
+  const q=await pool.query("INSERT INTO reels(restaurant_id,title,caption,video_url) VALUES($1,$2,$3,$4) RETURNING *",[tenantId(req),String(title).slice(0,90),String(caption||"").slice(0,240),String(videoUrl)]);
+  res.status(201).json({reel:reelShape(q.rows[0])});
+});
+app.delete("/api/admin/reels/:id",auth,async(req,res)=>{
+  const q=await pool.query("DELETE FROM reels WHERE id::text=$1 AND restaurant_id=$2",[req.params.id,tenantId(req)]);
+  res.json({ok:true,deleted:q.rowCount});
+});
+app.patch("/api/admin/orders/:id",auth,async(req,res)=>{
+  const allowed=["Received","Preparing","Ready","Completed","Cancelled"];
+  if(!allowed.includes(req.body?.status)) return res.status(400).json({error:"Invalid order status."});
+  const q=await pool.query("UPDATE orders SET status=$1 WHERE id=$2 AND restaurant_id=$3 RETURNING *",[req.body.status,req.params.id,tenantId(req)]);
+  if(!q.rowCount) return res.status(404).json({error:"Order not found."});
+  res.json({order:orderShape(q.rows[0])});
+});
+app.patch("/api/admin/calls/:id",auth,async(req,res)=>{
+  const q=await pool.query("UPDATE waiter_calls SET status='Attended' WHERE id::text=$1 AND restaurant_id=$2 RETURNING *",[req.params.id,tenantId(req)]);
+  if(!q.rowCount) return res.status(404).json({error:"Call not found."});
+  res.json({call:callShape(q.rows[0])});
+});
+app.put("/api/admin/restaurant",auth,async(req,res)=>{
+  const p=req.body||{};
+  const q=await pool.query("UPDATE restaurants SET name=COALESCE($1,name),tagline=COALESCE($2,tagline),address=COALESCE($3,address),phone=COALESCE($4,phone),updated_at=NOW() WHERE id=$5 RETURNING *",
+    [p.name==null?null:String(p.name).slice(0,100),p.tagline==null?null:String(p.tagline).slice(0,180),p.address==null?null:String(p.address).slice(0,200),p.phone==null?null:String(p.phone).slice(0,30),tenantId(req)]);
+  res.json({restaurant:restaurantShape(q.rows[0])});
+});
+app.get("/api/admin/qr/:table",auth,async(req,res)=>{
+  const origin=process.env.PUBLIC_URL||`${req.protocol}://${req.get("host")}`;
+  const q=await pool.query("SELECT slug FROM restaurants WHERE id=$1",[tenantId(req)]);
+  const url=`${origin}/?restaurant=${encodeURIComponent(q.rows[0].slug)}&table=${encodeURIComponent(req.params.table)}`;
+  res.json({url,dataUrl:await QRCode.toDataURL(url,{width:600,margin:2})});
+});
+
+// Platform owner authentication and restaurant provisioning.
+app.post("/api/platform/login",async(req,res)=>{
+  try {
+    const username=String(req.body?.username||"").trim().toLowerCase(), password=String(req.body?.password||"");
+    const q=await pool.query("SELECT * FROM platform_admins WHERE username=$1",[username]);
+    if(!q.rowCount||!(await bcrypt.compare(password,q.rows[0].password_hash))) return res.status(401).json({error:"Invalid platform administrator credentials."});
+    res.json({token:sign({role:"platform_admin",userId:q.rows[0].id,username}),username});
+  } catch(e) { console.error(e); res.status(500).json({error:"Platform login failed. Configure master admin credentials in Render."}); }
+});
+app.get("/api/platform/restaurants",masterAuth,async(_,res)=>{
+  const q=await pool.query("SELECT r.*,COUNT(u.id)::int AS user_count FROM restaurants r LEFT JOIN restaurant_users u ON u.restaurant_id=r.id GROUP BY r.id ORDER BY r.created_at DESC");
+  res.json({restaurants:q.rows.map(r=>({...restaurantShape(r),status:r.status,plan:r.plan,subscriptionStatus:r.subscription_status,trialEndsAt:r.trial_ends_at,userCount:r.user_count,createdAt:r.created_at}))});
+});
+app.post("/api/platform/restaurants",masterAuth,async(req,res)=>{
+  const name=String(req.body?.name||"").trim(), slug=String(req.body?.slug||"").trim().toLowerCase().replace(/[^a-z0-9-]/g,"-").replace(/-+/g,"-").replace(/^-|-$/g,"");
+  const username=String(req.body?.username||"").trim().toLowerCase(), password=String(req.body?.password||"");
+  if(!name||slug.length<3||username.length<3||password.length<10) return res.status(400).json({error:"Provide restaurant name, a slug (3+ characters), username (3+ characters), and temporary password (10+ characters)."});
+  const client=await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const r=await client.query("INSERT INTO restaurants(name,slug,tagline,address,phone,trial_ends_at) VALUES($1,$2,$3,$4,$5,NOW()+INTERVAL '14 days') RETURNING *",[name,slug,String(req.body.tagline||""),String(req.body.address||""),String(req.body.phone||"")]);
+    const hash=await bcrypt.hash(password,12);
+    await client.query("INSERT INTO restaurant_users(restaurant_id,username,password_hash,display_name,role,must_change_password) VALUES($1,$2,$3,$4,'owner',true)",[r.rows[0].id,username,hash,name+" Owner"]);
+    for(let n=1;n<=8;n++) await client.query("INSERT INTO restaurant_tables(restaurant_id,number,label) VALUES($1,$2,$3)",[r.rows[0].id,n,`Table ${n}`]);
+    await client.query("COMMIT");
+    res.status(201).json({restaurant:restaurantShape(r.rows[0]),ownerUsername:username,mustChangePassword:true});
+  } catch(e) { await client.query("ROLLBACK"); if(e.code==="23505") return res.status(409).json({error:"That restaurant slug or username is already in use."}); console.error(e); res.status(500).json({error:"Could not create restaurant."}); }
+  finally { client.release(); }
+});
+app.patch("/api/platform/restaurants/:id/status",masterAuth,async(req,res)=>{
+  const status=req.body?.status;
+  if(!["active","suspended"].includes(status)) return res.status(400).json({error:"Status must be active or suspended."});
+  const q=await pool.query("UPDATE restaurants SET status=$1,updated_at=NOW() WHERE id=$2 RETURNING id,name,slug,status",[status,req.params.id]);
+  if(!q.rowCount) return res.status(404).json({error:"Restaurant not found."});
+  res.json({restaurant:q.rows[0]});
+});
+
+const dist=path.resolve(__dirname,"../dist");
+if(fs.existsSync(dist)) {
   app.use(express.static(dist));
-  app.get("*", (req, res, next) => req.path.startsWith("/api/") ? next() : res.sendFile(path.join(dist, "index.html")));
+  app.get("*",(req,res,next)=>req.path.startsWith("/api/")?next():res.sendFile(path.join(dist,"index.html")));
 }
-app.listen(PORT, () => console.log(`Ansh Dine API listening on ${PORT}`));
+initializeDatabase().then(()=>app.listen(PORT,()=>console.log(`Ansh Dine API listening on ${PORT}`))).catch(err=>{console.error("Startup failed:",err.message);process.exit(1);});
