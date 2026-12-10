@@ -83,13 +83,22 @@ async function getRestaurant(slug) {
   return result.rows[0] || null;
 }
 function sign(payload) { return jwt.sign(payload,SECRET,{expiresIn:"12h"}); }
-function auth(req,res,next) {
+async function auth(req,res,next) {
   try {
     const token=(req.headers.authorization||"").replace(/^Bearer\s+/i,"");
     req.user=jwt.verify(token,SECRET);
     if(req.user.role!=="restaurant") return res.status(403).json({error:"Restaurant account required."});
+    // Check current account status on every protected request. This immediately
+    // invalidates existing sessions when the platform owner suspends a restaurant.
+    const account=await pool.query(
+      "SELECT r.status AS restaurant_status,u.active AS user_active FROM restaurants r JOIN restaurant_users u ON u.restaurant_id=r.id WHERE r.id=$1 AND u.id=$2",
+      [req.user.restaurantId,req.user.userId]
+    );
+    if(!account.rowCount || account.rows[0].restaurant_status!=="active" || !account.rows[0].user_active) {
+      return res.status(403).json({error:"This restaurant account has been suspended or deactivated. Contact the platform administrator to restore access.",code:"RESTAURANT_SUSPENDED"});
+    }
     next();
-  } catch { res.status(401).json({error:"Please sign in again."}); }
+  } catch { res.status(401).json({error:"Your session has expired. Please sign in again."}); }
 }
 function masterAuth(req,res,next) {
   try {
@@ -162,7 +171,8 @@ app.post("/api/admin/login",async(req,res)=>{
     const password=String(req.body?.password||"");
     const q=await pool.query("SELECT u.*,r.slug,r.name AS restaurant_name,r.status AS restaurant_status FROM restaurant_users u JOIN restaurants r ON r.id=u.restaurant_id WHERE u.username=$1 AND u.active=true",[username]);
     const user=q.rows[0];
-    if(!user||user.restaurant_status!=="active"||!(await bcrypt.compare(password,user.password_hash))) return res.status(401).json({error:"Incorrect username or password, or account is inactive."});
+    if(user && user.restaurant_status!=="active") return res.status(403).json({error:"This restaurant account is suspended. Contact the platform administrator to restore access.",code:"RESTAURANT_SUSPENDED"});
+    if(!user||!(await bcrypt.compare(password,user.password_hash))) return res.status(401).json({error:"Incorrect username or password."});
     const token=sign({role:"restaurant",restaurantId:user.restaurant_id,username:user.username,userId:user.id});
     res.json({token,username:user.username,restaurant:{name:user.restaurant_name,slug:user.slug},mustChangePassword:user.must_change_password});
   } catch(e) { console.error(e); res.status(500).json({error:"Login failed."}); }
