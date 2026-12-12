@@ -121,3 +121,6 @@ html{scroll-behavior:smooth;scroll-padding-top:96px}
 /* Promotion images and video reels share the same publishing list. */
 .reel-card>img{width:100%;height:260px;display:block;object-fit:cover;background:var(--surface2)}
 .admin-reel-row>img{width:92px;height:82px;object-fit:cover;border-radius:5px;flex-shrink:0}
+
+/* Platform owner subscription controls */
+.platform-account{padding:17px 0;border-bottom:1px solid var(--line);display:grid;gap:11px}.platform-account-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}.platform-account-head b{display:block}.platform-account-head small{display:block;color:var(--muted);font-size:11px;margin-top:4px}.platform-account-head a{color:var(--accent2);text-decoration:none}.platform-sub-meta{display:flex;flex-wrap:wrap;gap:8px 18px;color:var(--muted);font-size:11px}.platform-sub-meta b{color:var(--text);text-transform:capitalize}.platform-actions{display:flex;flex-wrap:wrap;gap:7px}.platform-actions .tiny-action{font-size:10px;padding:7px 9px}.platform-actions .tiny-action:last-child{border-color:#a66b6b}
