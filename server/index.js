@@ -55,10 +55,16 @@ app.post("/api/webhooks/razorpay", express.raw({type:"application/json",limit:"1
     if(actual.length!==expected.length||!timingSafeEqual(actual,expected)) return res.status(401).json({error:"Invalid webhook signature."});
     const eventId=String(req.headers["x-razorpay-event-id"]||""), body=JSON.parse(req.body.toString("utf8")), event=String(body.event||""), sub=body.payload?.subscription?.entity;
     if(!eventId||!sub?.id) return res.json({ok:true,ignored:true});
-    const saved=await pool.query("INSERT INTO razorpay_webhook_events(event_id,event_type) VALUES($1,$2) ON CONFLICT(event_id) DO NOTHING RETURNING event_id",[eventId,event]);
-    if(!saved.rowCount) return res.json({ok:true,duplicate:true});
-    const states={"subscription.activated":"active","subscription.charged":"active","subscription.halted":"past_due","subscription.cancelled":"cancelled","subscription.completed":"expired"};
-    if(states[event]) await pool.query("UPDATE restaurants SET subscription_status=$1,trial_ends_at=NULL,updated_at=NOW() WHERE razorpay_subscription_id=$2",[states[event],sub.id]);
+    const client=await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const saved=await client.query("INSERT INTO razorpay_webhook_events(event_id,event_type) VALUES($1,$2) ON CONFLICT(event_id) DO NOTHING RETURNING event_id",[eventId,event]);
+      if(!saved.rowCount) { await client.query("ROLLBACK"); return res.json({ok:true,duplicate:true}); }
+      const states={"subscription.activated":"active","subscription.charged":"active","subscription.halted":"past_due","subscription.cancelled":"cancelled","subscription.completed":"expired"};
+      if(states[event]) await client.query("UPDATE restaurants SET subscription_status=$1,trial_ends_at=NULL,updated_at=NOW() WHERE razorpay_subscription_id=$2",[states[event],sub.id]);
+      await client.query("COMMIT");
+    } catch(error) { await client.query("ROLLBACK"); throw error; }
+    finally { client.release(); }
     res.json({ok:true});
   } catch(e) { console.error("Razorpay webhook error:",e.message); res.status(500).json({error:"Webhook processing failed."}); }
 });
