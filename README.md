@@ -38,10 +38,9 @@ The API runs on port 4000. Vite proxies `/api` to the API server.
 
 ## Admin login
 
-- Email: `admin@anshdine.in`
-- Password: `ChangeMe123!`
-
-Change these values in `.env` before exposing the site publicly. Also set a long random `JWT_SECRET`.
+- Sign in with the restaurant owner username and password configured through `ADMIN_USERNAME` and `ADMIN_PASSWORD` in your deployment environment.
+- There is no universal/default production password. Use a unique, strong password and keep it private.
+- New restaurant accounts created by the platform owner receive a temporary password and must change it after sign-in.
 
 ## Production on Render
 
@@ -50,7 +49,7 @@ Create a **Web Service** from your GitHub repository.
 - Build command: `npm install && npm run build`
 - Start command: `npm start`
 - Environment: `NODE_ENV=production`
-- Add `DATABASE_URL` (Neon pooled connection string), `JWT_SECRET` (at least 32 random characters), `DEFAULT_RESTAURANT_SLUG=ansh-dine`, `RESTAURANT_NAME`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `MASTER_ADMIN_USERNAME`, and `MASTER_ADMIN_PASSWORD`
+- Add `DATABASE_URL` (Neon pooled connection string), `JWT_SECRET` (at least 32 random characters), `DEFAULT_RESTAURANT_SLUG=ansh-dine`, `RESTAURANT_NAME`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `MASTER_ADMIN_USERNAME`, and `MASTER_ADMIN_PASSWORD`. Set `PUBLIC_URL=https://your-domain` and, if a separate frontend domain calls the API, set `CORS_ORIGINS` to a comma-separated allowlist of exact origins.
 - Set `PUBLIC_URL` to the deployed website URL (for correct QR links).
 
 The Express server serves the built React app and API from the same origin.
@@ -64,7 +63,7 @@ The restaurant admin has a **Promotional reels** page. Admins can publish a secu
 3. Add these variables to the Render service environment: `VITE_CLOUDINARY_CLOUD_NAME` and `VITE_CLOUDINARY_UPLOAD_PRESET`.
 4. Save the variables and redeploy so Vite includes them in the frontend build.
 
-The app uploads video files directly to Cloudinary and stores the resulting HTTPS video URL with the reel record. Do not use an unrestricted upload preset. Reel metadata currently uses the same JSON-file persistence as the rest of this prototype; migrate it to Supabase/PostgreSQL before production use.
+The app uploads video or promotional image files directly to Cloudinary and stores the resulting HTTPS media URL in PostgreSQL. Do not use an unrestricted upload preset; restrict file types, file size, and upload transformations in Cloudinary.
 
 ### PostgreSQL setup and multi-restaurant accounts
 
