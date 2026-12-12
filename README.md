@@ -98,3 +98,13 @@ A new restaurant owner must change the temporary password using `POST /api/admin
 - `PATCH /api/admin/calls/:id` (Bearer token)
 - `PUT /api/admin/restaurant` (Bearer token)
 - `GET /api/admin/qr/:table` (Bearer token)
+
+## Subscription and first-login onboarding
+
+- New restaurant workspaces start with a 14-day trial.
+- On first sign-in, the restaurant owner must replace the temporary password before entering the dashboard.
+- Trial expiry and subscription states are enforced by the API: expired trials, past-due, cancelled, and expired subscriptions cannot sign in, use protected dashboard APIs, place orders, or send waiter calls.
+- The platform owner can activate Starter, Growth, or Pro access, restart a 14-day trial, or mark an account past due from the platform dashboard.
+- The original Ansh Dine workspace is marked as the founder/demo workspace so the existing demo does not unexpectedly expire.
+
+**Payment gateway:** these controls are subscription administration only. They do not collect money or automatically renew subscriptions. Connect a payment provider (for example Razorpay) and verify signed server-side webhooks before enabling self-serve paid subscriptions. Never mark an account paid based only on a browser redirect.
