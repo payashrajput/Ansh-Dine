@@ -9,7 +9,7 @@ import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { v4 as uuid } from "uuid";
 import pg from "pg";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHmac, timingSafeEqual } from "node:crypto";
 
 dotenv.config();
 const { Pool } = pg;
@@ -45,6 +45,22 @@ app.use((req, res, next) => {
     res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   }
   next();
+});
+// Raw-body verification is required for Razorpay webhook signatures.
+app.post("/api/webhooks/razorpay", express.raw({type:"application/json",limit:"1mb"}), async (req,res)=>{
+  try {
+    const secret=process.env.RAZORPAY_WEBHOOK_SECRET, sig=req.headers["x-razorpay-signature"];
+    if(!secret||!sig||!Buffer.isBuffer(req.body)) return res.status(400).json({error:"Webhook is not configured."});
+    const expected=createHmac("sha256",secret).update(req.body).digest(), actual=Buffer.from(String(sig),"hex");
+    if(actual.length!==expected.length||!timingSafeEqual(actual,expected)) return res.status(401).json({error:"Invalid webhook signature."});
+    const eventId=String(req.headers["x-razorpay-event-id"]||""), body=JSON.parse(req.body.toString("utf8")), event=String(body.event||""), sub=body.payload?.subscription?.entity;
+    if(!eventId||!sub?.id) return res.json({ok:true,ignored:true});
+    const saved=await pool.query("INSERT INTO razorpay_webhook_events(event_id,event_type) VALUES($1,$2) ON CONFLICT(event_id) DO NOTHING RETURNING event_id",[eventId,event]);
+    if(!saved.rowCount) return res.json({ok:true,duplicate:true});
+    const states={"subscription.activated":"active","subscription.charged":"active","subscription.halted":"past_due","subscription.cancelled":"cancelled","subscription.completed":"expired"};
+    if(states[event]) await pool.query("UPDATE restaurants SET subscription_status=$1,trial_ends_at=NULL,updated_at=NOW() WHERE razorpay_subscription_id=$2",[states[event],sub.id]);
+    res.json({ok:true});
+  } catch(e) { console.error("Razorpay webhook error:",e.message); res.status(500).json({error:"Webhook processing failed."}); }
 });
 app.use(express.json({ limit: "512kb" }));
 
@@ -98,6 +114,9 @@ async function initializeDatabase() {
   await pool.query("ALTER TABLE reels ADD COLUMN IF NOT EXISTS media_url TEXT");
   await pool.query("ALTER TABLE reels ALTER COLUMN video_url DROP NOT NULL");
   await pool.query("UPDATE reels SET media_url=video_url WHERE media_url IS NULL AND video_url IS NOT NULL");
+  await pool.query("ALTER TABLE restaurants ADD COLUMN IF NOT EXISTS razorpay_subscription_id TEXT");
+  await pool.query("CREATE TABLE IF NOT EXISTS razorpay_plan_cache (plan_key TEXT PRIMARY KEY, razorpay_plan_id TEXT NOT NULL, amount_paise INTEGER NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+  await pool.query("CREATE TABLE IF NOT EXISTS razorpay_webhook_events (event_id TEXT PRIMARY KEY, event_type TEXT NOT NULL, received_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
   const count = await pool.query("SELECT COUNT(*)::int AS count FROM menu_items WHERE restaurant_id=$1", [restaurantId]);
   if (count.rows[0].count === 0) {
     for (const item of seedMenu) await pool.query(
