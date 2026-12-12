@@ -108,3 +108,24 @@ A new restaurant owner must change the temporary password using `POST /api/admin
 - The original Ansh Dine workspace is marked as the founder/demo workspace so the existing demo does not unexpectedly expire.
 
 **Payment gateway:** these controls are subscription administration only. They do not collect money or automatically renew subscriptions. Connect a payment provider (for example Razorpay) and verify signed server-side webhooks before enabling self-serve paid subscriptions. Never mark an account paid based only on a browser redirect.
+
+
+## Razorpay recurring billing
+
+Ansh Dine supports monthly Razorpay Subscriptions for platform-managed restaurant accounts:
+
+- Starter: ₹499/month
+- Growth: ₹999/month
+- Pro: ₹1,999/month
+
+Configure these server-only variables on the Render web service:
+
+- `RAZORPAY_KEY_ID` — use the Test Mode key ID while validating.
+- `RAZORPAY_KEY_SECRET` — matching Test Mode secret; never expose it in Vite variables or the browser.
+- `RAZORPAY_WEBHOOK_SECRET` — a separate secret you create when configuring the webhook in Razorpay.
+
+Webhook URL: `https://ansh-dine.onrender.com/api/webhooks/razorpay`
+
+Subscribe to these events in Razorpay Test Mode: `subscription.activated`, `subscription.charged`, `subscription.halted`, `subscription.cancelled`, and `subscription.completed`. The endpoint verifies the HMAC signature against the raw request body, deduplicates event IDs, and updates tenant subscription access only from verified webhook events. Platform dashboard buttons generate hosted subscription links for the selected restaurant; share the link with that restaurant owner.
+
+Test the full lifecycle in Razorpay Test Mode before switching to Live Mode. Live keys and a separately configured Live webhook secret are required before accepting real payments. Razorpay account activation/KYC and payment-method availability are controlled by Razorpay. Review Razorpay's current [Create a Plan](https://razorpay.com/docs/api/payments/subscriptions/create-plan/) and [Create a Subscription](https://razorpay.com/docs/api/payments/subscriptions/create-subscription/) documentation before going live.
