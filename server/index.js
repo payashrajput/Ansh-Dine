@@ -9,6 +9,7 @@ import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { v4 as uuid } from "uuid";
 import pg from "pg";
+import { randomBytes } from "node:crypto";
 
 dotenv.config();
 const { Pool } = pg;
@@ -24,8 +25,53 @@ const pool = new Pool({
   connectionTimeoutMillis: 10000
 });
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-app.use(cors());
-app.use(express.json({ limit: "2mb" }));
+// Render runs behind a trusted proxy; use the client IP for abuse controls.
+app.set("trust proxy", 1);
+const allowedOrigins = (process.env.CORS_ORIGINS || process.env.PUBLIC_URL || "")
+  .split(",").map(value => value.trim()).filter(Boolean);
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
+    return callback(null, false);
+  }
+}));
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  res.setHeader("Cross-Origin-Resource-Policy", "same-site");
+  if (req.secure || req.headers["x-forwarded-proto"] === "https") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  next();
+});
+app.use(express.json({ limit: "512kb" }));
+
+// Lightweight per-instance abuse protection. For multi-instance scaling, move
+// this store to shared Redis/Valkey so limits are consistent across instances.
+const rateBuckets = new Map();
+function rateLimit({ windowMs, max, message }) {
+  return (req, res, next) => {
+    const now = Date.now();
+    const key = `${req.ip}:${req.path}`;
+    let bucket = rateBuckets.get(key);
+    if (!bucket || bucket.resetAt <= now) bucket = { count: 0, resetAt: now + windowMs };
+    bucket.count += 1;
+    rateBuckets.set(key, bucket);
+    if (rateBuckets.size > 5000) {
+      for (const [entry, value] of rateBuckets) if (value.resetAt <= now) rateBuckets.delete(entry);
+    }
+    res.setHeader("RateLimit-Limit", String(max));
+    res.setHeader("RateLimit-Remaining", String(Math.max(0, max - bucket.count)));
+    res.setHeader("RateLimit-Reset", String(Math.ceil((bucket.resetAt - now) / 1000)));
+    if (bucket.count > max) return res.status(429).json({ error: message || "Too many requests. Please try again shortly." });
+    next();
+  };
+}
+const loginLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 8, message: "Too many sign-in attempts. Try again in 15 minutes." });
+const orderLimit = rateLimit({ windowMs: 60 * 1000, max: 12, message: "Too many order attempts. Please wait a moment." });
+const waiterLimit = rateLimit({ windowMs: 60 * 1000, max: 8, message: "Too many waiter requests. Please wait a moment." });
 
 const seedMenu = [
   ["Paneer Tikka","Starters",249,"Smoky cottage cheese, marinated in house spices.","https://images.unsplash.com/photo-1567188040759-fb8a883dc6d8?w=900",true,true],
@@ -140,7 +186,7 @@ app.get("/api/orders/:id",async(req,res)=>{
     res.json({order:orderShape(q.rows[0])});
   } catch(e) { console.error(e); res.status(500).json({error:"Could not load order."}); }
 });
-app.post("/api/orders",async(req,res)=>{
+app.post("/api/orders",orderLimit,async(req,res)=>{
   try {
     const {items,table,customerName,note,restaurant:slug}=req.body||{};
     if(!Array.isArray(items)||!items.length) return res.status(400).json({error:"Your cart is empty."});
@@ -155,14 +201,14 @@ app.post("/api/orders",async(req,res)=>{
       const qty=Math.max(1,Math.min(20,Number(i.qty)||1));
       return {id:item.id,name:item.name,price:Number(item.price),qty,veg:item.veg};
     });
-    const id=`OD${Date.now().toString().slice(-7)}${Math.floor(Math.random()*90+10)}`;
+    const id=`OD${randomBytes(18).toString("hex").toUpperCase()}`;
     const total=clean.reduce((s,i)=>s+i.price*i.qty,0);
     const saved=await pool.query("INSERT INTO orders(id,restaurant_id,items,table_number,customer_name,note,total) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *",
       [id,restaurant.id,JSON.stringify(clean),Number(table)||0,String(customerName||"Guest").slice(0,60),String(note||"").slice(0,300),total]);
     res.status(201).json({order:orderShape(saved.rows[0])});
   } catch(e) { if(e.message.includes("unavailable")) return res.status(400).json({error:e.message}); console.error(e); res.status(500).json({error:"Could not place order."}); }
 });
-app.post("/api/calls",async(req,res)=>{
+app.post("/api/calls",waiterLimit,async(req,res)=>{
   try { const restaurant=await getRestaurant(req.body?.restaurant); if(!restaurant) return res.status(404).json({error:"Restaurant not found."});
     const q=await pool.query("INSERT INTO waiter_calls(restaurant_id,table_number,kind) VALUES($1,$2,$3) RETURNING *",
       [restaurant.id,Number(req.body?.table)||0,String(req.body?.kind||"Waiter").slice(0,30)]);
@@ -170,7 +216,7 @@ app.post("/api/calls",async(req,res)=>{
   } catch(e) { console.error(e); res.status(500).json({error:"Could not send waiter request."}); }
 });
 
-app.post("/api/admin/login",async(req,res)=>{
+app.post("/api/admin/login",loginLimit,async(req,res)=>{
   try {
     const username=String(req.body?.username||req.body?.email||"").trim().toLowerCase();
     const password=String(req.body?.password||"");
@@ -285,7 +331,7 @@ app.get("/api/admin/qr/:table",auth,async(req,res)=>{
 });
 
 // Platform owner authentication and restaurant provisioning.
-app.post("/api/platform/login",async(req,res)=>{
+app.post("/api/platform/login",loginLimit,async(req,res)=>{
   try {
     const username=String(req.body?.username||"").trim().toLowerCase(), password=String(req.body?.password||"");
     const q=await pool.query("SELECT * FROM platform_admins WHERE username=$1",[username]);
