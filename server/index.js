@@ -412,6 +412,31 @@ app.patch("/api/platform/restaurants/:id/subscription",masterAuth,async(req,res)
   if(!q.rowCount) return res.status(404).json({error:"Restaurant not found."});
   res.json({restaurant:q.rows[0]});
 });
+const billingPlans={starter:{amount:49900,name:"Ansh Dine Starter"},growth:{amount:99900,name:"Ansh Dine Growth"},pro:{amount:199900,name:"Ansh Dine Pro"}};
+async function razorpayRequest(endpoint,body) {
+  const keyId=process.env.RAZORPAY_KEY_ID,keySecret=process.env.RAZORPAY_KEY_SECRET;
+  if(!keyId||!keySecret) throw new Error("Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Render.");
+  const response=await fetch("https://api.razorpay.com/v1"+endpoint,{method:"POST",headers:{Authorization:"Basic "+Buffer.from(keyId+":"+keySecret).toString("base64"),"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const data=await response.json().catch(()=>({})); if(!response.ok) throw new Error(data.error?.description||"Razorpay request failed."); return data;
+}
+async function getRazorpayPlan(planKey) {
+  const config=billingPlans[planKey], cached=await pool.query("SELECT razorpay_plan_id,amount_paise FROM razorpay_plan_cache WHERE plan_key=$1",[planKey]);
+  if(cached.rowCount&&Number(cached.rows[0].amount_paise)===config.amount) return cached.rows[0].razorpay_plan_id;
+  const created=await razorpayRequest("/plans",{period:"monthly",interval:1,item:{name:config.name,amount:config.amount,currency:"INR",description:config.name+" monthly restaurant SaaS subscription"}});
+  await pool.query("INSERT INTO razorpay_plan_cache(plan_key,razorpay_plan_id,amount_paise) VALUES($1,$2,$3) ON CONFLICT(plan_key) DO UPDATE SET razorpay_plan_id=EXCLUDED.razorpay_plan_id,amount_paise=EXCLUDED.amount_paise,created_at=NOW()",[planKey,created.id,config.amount]);
+  return created.id;
+}
+app.post("/api/platform/restaurants/:id/checkout",masterAuth,async(req,res)=>{
+  try {
+    const plan=String(req.body?.plan||"").toLowerCase(); if(!billingPlans[plan]) return res.status(400).json({error:"Choose Starter, Growth or Pro."});
+    const restaurant=await pool.query("SELECT id,name,slug FROM restaurants WHERE id=$1",[req.params.id]); if(!restaurant.rowCount) return res.status(404).json({error:"Restaurant not found."});
+    const planId=await getRazorpayPlan(plan);
+    const sub=await razorpayRequest("/subscriptions",{plan_id:planId,total_count:120,quantity:1,customer_notify:true,notes:{restaurant_id:restaurant.rows[0].id,restaurant_slug:restaurant.rows[0].slug,plan}});
+    await pool.query("UPDATE restaurants SET plan=$1,razorpay_subscription_id=$2,updated_at=NOW() WHERE id=$3",[plan,sub.id,restaurant.rows[0].id]);
+    res.status(201).json({subscriptionId:sub.id,shortUrl:sub.short_url,plan,amount:billingPlans[plan].amount/100,currency:"INR",restaurant:restaurant.rows[0].name});
+  } catch(e) { console.error("Razorpay subscription creation failed:",e.message); res.status(502).json({error:e.message||"Could not create subscription."}); }
+});
+
 app.patch("/api/platform/restaurants/:id/status",masterAuth,async(req,res)=>{
   const status=req.body?.status;
   if(!["active","suspended"].includes(status)) return res.status(400).json({error:"Status must be active or suspended."});
