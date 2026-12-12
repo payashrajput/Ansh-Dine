@@ -236,9 +236,9 @@ app.post("/api/admin/login",loginLimit,async(req,res)=>{
     const password=String(req.body?.password||"");
     const q=await pool.query("SELECT u.*,r.slug,r.name AS restaurant_name,r.status AS restaurant_status,r.subscription_status,r.trial_ends_at FROM restaurant_users u JOIN restaurants r ON r.id=u.restaurant_id WHERE u.username=$1 AND u.active=true",[username]);
     const user=q.rows[0];
-    if(user && user.restaurant_status!=="active") return res.status(403).json({error:"This restaurant account is suspended. Contact the platform administrator to restore access.",code:"RESTAURANT_SUSPENDED"});
-    if(user && subscriptionBlocked(user)) return subscriptionError(res);
     if(!user||!(await bcrypt.compare(password,user.password_hash))) return res.status(401).json({error:"Incorrect username or password."});
+    if(user.restaurant_status!=="active") return res.status(403).json({error:"This restaurant account is suspended. Contact the platform administrator to restore access.",code:"RESTAURANT_SUSPENDED"});
+    if(subscriptionBlocked(user)) return subscriptionError(res);
     const token=sign({role:"restaurant",restaurantId:user.restaurant_id,username:user.username,userId:user.id});
     res.json({token,username:user.username,restaurant:{name:user.restaurant_name,slug:user.slug},mustChangePassword:user.must_change_password});
   } catch(e) { console.error(e); res.status(500).json({error:"Login failed."}); }
