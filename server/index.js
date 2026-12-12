@@ -91,6 +91,8 @@ async function initializeDatabase() {
     [process.env.RESTAURANT_NAME || "Ansh Dine", DEFAULT_SLUG, "A little taste of something wonderful", "Your city, India", ""]
   );
   const restaurantId = r.rows[0].id;
+  // The original Ansh Dine workspace is the permanent founder/demo tenant.
+  await pool.query("UPDATE restaurants SET plan='founder',subscription_status='active' WHERE id=$1 AND trial_ends_at IS NULL AND subscription_status='trial'",[restaurantId]);
   // Backward-compatible promotion media migration for existing installations.
   await pool.query("ALTER TABLE reels ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'video'");
   await pool.query("ALTER TABLE reels ADD COLUMN IF NOT EXISTS media_url TEXT");
@@ -123,7 +125,16 @@ async function initializeDatabase() {
   }
   console.log("Neon database initialized. Default restaurant:", DEFAULT_SLUG);
 }
-const restaurantShape = r => ({ id:r.id, name:r.name, slug:r.slug, tagline:r.tagline, address:r.address, phone:r.phone, currency:r.currency });
+const restaurantShape = r => ({ id:r.id, name:r.name, slug:r.slug, tagline:r.tagline, address:r.address, phone:r.phone, currency:r.currency, plan:r.plan, subscriptionStatus:r.subscription_status, trialEndsAt:r.trial_ends_at });
+function hasExpiredTrial(row) {
+  return row.subscription_status === "trial" && row.trial_ends_at && new Date(row.trial_ends_at).getTime() <= Date.now();
+}
+function subscriptionBlocked(row) {
+  return hasExpiredTrial(row) || ["past_due","cancelled","expired"].includes(row.subscription_status);
+}
+function subscriptionError(res) {
+  return res.status(402).json({error:"This restaurant's trial or subscription has ended. Please contact Ansh Dine to renew access.",code:"SUBSCRIPTION_REQUIRED"});
+}
 const menuShape = r => ({ id:r.id, name:r.name, category:r.category, price:Number(r.price), description:r.description, image:r.image, veg:r.veg, available:r.available, popular:r.popular });
 const orderShape = r => ({ id:r.id, items:r.items, table:Number(r.table_number), customerName:r.customer_name, note:r.note, total:Number(r.total), status:r.status, createdAt:r.created_at });
 const callShape = r => ({ id:r.id, table:Number(r.table_number), kind:r.kind, status:r.status, createdAt:r.created_at });
@@ -142,12 +153,13 @@ async function auth(req,res,next) {
     // Check current account status on every protected request. This immediately
     // invalidates existing sessions when the platform owner suspends a restaurant.
     const account=await pool.query(
-      "SELECT r.status AS restaurant_status,u.active AS user_active FROM restaurants r JOIN restaurant_users u ON u.restaurant_id=r.id WHERE r.id=$1 AND u.id=$2",
+      "SELECT r.status AS restaurant_status,r.subscription_status,r.trial_ends_at,u.active AS user_active FROM restaurants r JOIN restaurant_users u ON u.restaurant_id=r.id WHERE r.id=$1 AND u.id=$2",
       [req.user.restaurantId,req.user.userId]
     );
     if(!account.rowCount || account.rows[0].restaurant_status!=="active" || !account.rows[0].user_active) {
       return res.status(403).json({error:"This restaurant account has been suspended or deactivated. Contact the platform administrator to restore access.",code:"RESTAURANT_SUSPENDED"});
     }
+    if(subscriptionBlocked(account.rows[0])) return subscriptionError(res);
     next();
   } catch { res.status(401).json({error:"Your session has expired. Please sign in again."}); }
 }
@@ -192,6 +204,7 @@ app.post("/api/orders",orderLimit,async(req,res)=>{
     if(!Array.isArray(items)||!items.length) return res.status(400).json({error:"Your cart is empty."});
     const restaurant=await getRestaurant(slug);
     if(!restaurant) return res.status(404).json({error:"Restaurant not found."});
+    if(subscriptionBlocked(restaurant)) return subscriptionError(res);
     const ids=items.map(i=>String(i.id));
     const q=await pool.query("SELECT * FROM menu_items WHERE restaurant_id=$1 AND id::text=ANY($2::text[]) AND available=true",[restaurant.id,ids]);
     const byId=new Map(q.rows.map(x=>[x.id.toString(),x]));
@@ -210,6 +223,7 @@ app.post("/api/orders",orderLimit,async(req,res)=>{
 });
 app.post("/api/calls",waiterLimit,async(req,res)=>{
   try { const restaurant=await getRestaurant(req.body?.restaurant); if(!restaurant) return res.status(404).json({error:"Restaurant not found."});
+    if(subscriptionBlocked(restaurant)) return subscriptionError(res);
     const q=await pool.query("INSERT INTO waiter_calls(restaurant_id,table_number,kind) VALUES($1,$2,$3) RETURNING *",
       [restaurant.id,Number(req.body?.table)||0,String(req.body?.kind||"Waiter").slice(0,30)]);
     res.status(201).json({call:callShape(q.rows[0])});
@@ -220,9 +234,10 @@ app.post("/api/admin/login",loginLimit,async(req,res)=>{
   try {
     const username=String(req.body?.username||req.body?.email||"").trim().toLowerCase();
     const password=String(req.body?.password||"");
-    const q=await pool.query("SELECT u.*,r.slug,r.name AS restaurant_name,r.status AS restaurant_status FROM restaurant_users u JOIN restaurants r ON r.id=u.restaurant_id WHERE u.username=$1 AND u.active=true",[username]);
+    const q=await pool.query("SELECT u.*,r.slug,r.name AS restaurant_name,r.status AS restaurant_status,r.subscription_status,r.trial_ends_at FROM restaurant_users u JOIN restaurants r ON r.id=u.restaurant_id WHERE u.username=$1 AND u.active=true",[username]);
     const user=q.rows[0];
     if(user && user.restaurant_status!=="active") return res.status(403).json({error:"This restaurant account is suspended. Contact the platform administrator to restore access.",code:"RESTAURANT_SUSPENDED"});
+    if(user && subscriptionBlocked(user)) return subscriptionError(res);
     if(!user||!(await bcrypt.compare(password,user.password_hash))) return res.status(401).json({error:"Incorrect username or password."});
     const token=sign({role:"restaurant",restaurantId:user.restaurant_id,username:user.username,userId:user.id});
     res.json({token,username:user.username,restaurant:{name:user.restaurant_name,slug:user.slug},mustChangePassword:user.must_change_password});
@@ -358,6 +373,25 @@ app.post("/api/platform/restaurants",masterAuth,async(req,res)=>{
     res.status(201).json({restaurant:restaurantShape(r.rows[0]),ownerUsername:username,mustChangePassword:true});
   } catch(e) { await client.query("ROLLBACK"); if(e.code==="23505") return res.status(409).json({error:"That restaurant slug or username is already in use."}); console.error(e); res.status(500).json({error:"Could not create restaurant."}); }
   finally { client.release(); }
+});
+app.patch("/api/platform/restaurants/:id/subscription",masterAuth,async(req,res)=>{
+  const plan=String(req.body?.plan||"").toLowerCase();
+  const subscriptionStatus=String(req.body?.subscriptionStatus||"").toLowerCase();
+  const allowedPlans=["founder","starter","growth","pro"];
+  const allowedStatuses=["trial","active","past_due","cancelled","expired"];
+  if(!allowedPlans.includes(plan)||!allowedStatuses.includes(subscriptionStatus)) {
+    return res.status(400).json({error:"Choose a valid plan and subscription status."});
+  }
+  const trialDays=Number(req.body?.trialDays);
+  const trialEndsAt=subscriptionStatus==="trial"
+    ? (Number.isFinite(trialDays)&&trialDays>=1&&trialDays<=90 ? new Date(Date.now()+trialDays*86400000) : null)
+    : null;
+  const q=await pool.query(
+    "UPDATE restaurants SET plan=$1,subscription_status=$2,trial_ends_at=$3,updated_at=NOW() WHERE id=$4 RETURNING id,name,slug,plan,subscription_status,trial_ends_at",
+    [plan,subscriptionStatus,trialEndsAt,req.params.id]
+  );
+  if(!q.rowCount) return res.status(404).json({error:"Restaurant not found."});
+  res.json({restaurant:q.rows[0]});
 });
 app.patch("/api/platform/restaurants/:id/status",masterAuth,async(req,res)=>{
   const status=req.body?.status;
