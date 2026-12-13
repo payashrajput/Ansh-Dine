@@ -420,10 +420,44 @@ app.patch("/api/platform/restaurants/:id/subscription",masterAuth,async(req,res)
 });
 const billingPlans={starter:{amount:49900,name:"Ansh Dine Starter"},growth:{amount:99900,name:"Ansh Dine Growth"},pro:{amount:199900,name:"Ansh Dine Pro"}};
 async function razorpayRequest(endpoint,body) {
-  const keyId=process.env.RAZORPAY_KEY_ID,keySecret=process.env.RAZORPAY_KEY_SECRET;
-  if(!keyId||!keySecret) throw new Error("Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Render.");
-  const response=await fetch("https://api.razorpay.com/v1"+endpoint,{method:"POST",headers:{Authorization:"Basic "+Buffer.from(keyId+":"+keySecret).toString("base64"),"Content-Type":"application/json"},body:JSON.stringify(body)});
-  const data=await response.json().catch(()=>({})); if(!response.ok) throw new Error(data.error?.description||"Razorpay request failed."); return data;
+  const keyId=String(process.env.RAZORPAY_KEY_ID||"").trim();
+  const keySecret=String(process.env.RAZORPAY_KEY_SECRET||"").trim();
+  if(!keyId||!keySecret) throw new Error("Razorpay API keys are missing. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Render.");
+  if(!keyId.startsWith("rzp_test_") && !keyId.startsWith("rzp_live_")) {
+    throw new Error("RAZORPAY_KEY_ID must be a valid Test Mode (rzp_test_) or Live Mode (rzp_live_) key.");
+  }
+  let response;
+  try {
+    response=await fetch("https://api.razorpay.com/v1"+endpoint,{
+      method:"POST",
+      headers:{
+        Authorization:"Basic "+Buffer.from(keyId+":"+keySecret).toString("base64"),
+        "Content-Type":"application/json",
+        Accept:"application/json"
+      },
+      body:JSON.stringify(body),
+      signal:AbortSignal.timeout(20000)
+    });
+  } catch(error) {
+    const reason=error.name==="TimeoutError" ? "request timed out" : "network connection failed";
+    throw new Error("Could not reach Razorpay: "+reason+". Please retry.");
+  }
+  const raw=await response.text();
+  let data={};
+  try { data=raw?JSON.parse(raw):{}; } catch { data={}; }
+  if(!response.ok) {
+    const detail=data.error||{};
+    const parts=[
+      detail.description,
+      detail.code ? "Code: "+detail.code : "",
+      detail.field ? "Field: "+detail.field : "",
+      detail.reason ? "Reason: "+detail.reason : ""
+    ].filter(Boolean);
+    const message=parts.join(" — ") || (raw ? raw.slice(0,300) : "Razorpay returned an empty error response.");
+    console.error("Razorpay API rejected request:",{endpoint,status:response.status,code:detail.code||null,description:detail.description||null,field:detail.field||null,reason:detail.reason||null});
+    throw new Error("Razorpay API error (HTTP "+response.status+"): "+message);
+  }
+  return data;
 }
 async function getRazorpayPlan(planKey) {
   const config=billingPlans[planKey], cached=await pool.query("SELECT razorpay_plan_id,amount_paise FROM razorpay_plan_cache WHERE plan_key=$1",[planKey]);
